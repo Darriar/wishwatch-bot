@@ -1,3 +1,21 @@
 spring:
   application:
     name: wishlist
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/wishlist_db}
+    username: ${DB_USERNAME:wishlist_user}
+    password: ${DB_PASSWORD:wishlist_pass}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+
+telegram:
+  bot:
+    token: ${TELEGRAM_BOT_TOKEN}
+    webhook-path: /api/telegram/webhook
+
+app:
+  cron-secret: ${CRON_SECRET_TOKEN:local-dev-secret}
