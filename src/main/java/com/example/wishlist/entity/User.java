@@ -18,8 +18,8 @@ public class User {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, unique = true)
     @Setter
+    @Column(nullable = false, unique = true)
     private Long chatId;
 
     @Setter
@@ -33,10 +33,6 @@ public class User {
         if (this.createdAt == null) {
             this.createdAt = Instant.now();
         }
-    }
-
-    public User(Long chatId) {
-        this(chatId, null);
     }
 
     public User(Long chatId, String username) {
