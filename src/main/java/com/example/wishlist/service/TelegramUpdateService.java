@@ -1,21 +1,17 @@
 package com.example.wishlist.service;
 
+import com.example.wishlist.bot.ChatStateStore;
+import com.example.wishlist.bot.TelegramCallbackHandler;
+import com.example.wishlist.bot.TelegramSender;
+import com.example.wishlist.bot.WishlistKeyboardBuilder;
 import com.example.wishlist.bot.WishlistMessageFormatter;
 import com.example.wishlist.entity.User;
 import com.example.wishlist.entity.WishlistItem;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
-import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
-import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.Update;
-import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
-import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
-import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardRow;
-import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
-import org.telegram.telegrambots.meta.generics.TelegramClient;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -23,30 +19,28 @@ import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
-@Slf4j
 public class TelegramUpdateService {
 
     private static final Pattern VALID_HTTPS_URL = Pattern.compile("^https://\\S+$");
+    private static final BigDecimal MAX_PRICE = new BigDecimal("1000000000000");
 
     private final UserService userService;
     private final WishlistItemService wishlistItemService;
     private final WishlistMessageFormatter messageFormatter;
-    private final TelegramClient telegramClient;
-
-    @FunctionalInterface
-    private interface CommandHandler {
-        void handle(Long chatId, String username);
-    }
+    private final WishlistKeyboardBuilder keyboardBuilder;
+    private final TelegramSender telegramSender;
+    private final ChatStateStore chatStateStore;
+    private final TelegramCallbackHandler callbackHandler;
 
     private final Map<String, CommandHandler> commandHandlers = Map.of(
-            "/start", (chatId, username) -> handleStart(chatId, username),
+            "/start", this::handleStart,
             "/help", (chatId, username) -> handleHelp(chatId),
             "/list", (chatId, username) -> handleList(chatId)
     );
 
     public void handleUpdate(Update update) {
         if (update.hasCallbackQuery()) {
-            handleCallback(update.getCallbackQuery());
+            callbackHandler.handle(update.getCallbackQuery());
             return;
         }
 
@@ -70,24 +64,30 @@ public class TelegramUpdateService {
             return;
         }
 
-        sendText(chatId, "Неизвестная команда. Нажми /start для начала работы.");
+        Optional<Long> pendingItemId = chatStateStore.getAwaitingTargetPrice(chatId);
+        if (pendingItemId.isPresent()) {
+            handleTargetPriceInput(chatId, pendingItemId.get(), text);
+            return;
+        }
+
+        telegramSender.sendText(chatId, "Неизвестная команда. Нажми /start для начала работы.");
     }
 
     private void handleStart(Long chatId, String username) {
         userService.registerOrUpdate(chatId, username);
-        sendText(chatId, """
-                    Привет! Я помогу отслеживать цены на нужные тебе товары.
-                    
-                    Скоро здесь появятся команды для добавления ссылок и проверки скидок.""");
+        telegramSender.sendText(chatId, """
+                Привет! Я помогу отслеживать цены на нужные тебе товары.
+                
+                Отправь ссылку на товар (начинающуюся с https://), чтобы добавить его в вишлист.""");
     }
 
     private void handleHelp(Long chatId) {
-        sendText(chatId, "Отправь ссылку на товар, чтобы добавить его в вишлист.");
+        telegramSender.sendText(chatId, "Отправь ссылку на товар, чтобы добавить его в вишлист, или нажми /list для просмотра.");
     }
 
     private void handleLink(Long chatId, String username, String url) {
         if (!VALID_HTTPS_URL.matcher(url).matches()) {
-            sendText(chatId, "Некорректная ссылка. Отправь полный адрес товара без пробелов.");
+            telegramSender.sendText(chatId, "Некорректная ссылка. Отправь полный адрес товара без пробелов.");
             return;
         }
 
@@ -95,81 +95,63 @@ public class TelegramUpdateService {
         Optional<WishlistItem> existingItem = wishlistItemService.findByUserAndUrl(chatId, url);
 
         if (existingItem.isPresent()) {
-            sendText(chatId, messageFormatter.formatExistingItem(existingItem.get()));
+            WishlistItem item = existingItem.get();
+            telegramSender.sendMessage(
+                    chatId,
+                    messageFormatter.formatExistingItem(item),
+                    keyboardBuilder.buildItemActions(item, true)
+            );
             return;
         }
 
-        wishlistItemService.saveItem(user, url);
-        sendText(chatId, "Товар сохранён в вишлист.");
+        WishlistItem savedItem = wishlistItemService.saveItem(user, url);
+        telegramSender.sendMessage(
+                chatId, messageFormatter.formatNewItemSaved(savedItem),
+                keyboardBuilder.buildItemActions(savedItem, false)
+        );
     }
 
     private void handleList(Long chatId) {
         List<WishlistItem> items = wishlistItemService.findAllByChatId(chatId);
         if (items.isEmpty()) {
-            sendText(chatId, "Список желаний пока пуст.");
+            telegramSender.sendText(chatId, "Список желаний пока пуст.");
             return;
         }
 
-        List<InlineKeyboardRow> rows = items.stream()
-                .map(item -> {
-                    String label = (item.getTitle() != null && !item.getTitle().isBlank())
-                            ? item.getTitle()
-                            : item.getUrl().replaceFirst("^https://", "");
-                    return new InlineKeyboardRow(InlineKeyboardButton.builder()
-                            .text(label)
-                            .callbackData("item:" + item.getId())
-                            .build());
-                })
-                .toList();
-
-        SendMessage message = SendMessage.builder()
-                .chatId(chatId)
-                .text("Ваши товары:")
-                .replyMarkup(InlineKeyboardMarkup.builder().keyboard(rows).build())
-                .build();
-
-        try {
-            telegramClient.execute(message);
-        } catch (TelegramApiException e) {
-            log.error("Не удалось отправить список товаров в чат {}", chatId, e);
-        }
+        telegramSender.sendMessage(chatId, "Ваши товары:", keyboardBuilder.buildItemsList(items));
     }
 
-    private void handleCallback(CallbackQuery query) {
-        try {
-            telegramClient.execute(AnswerCallbackQuery.builder().callbackQueryId(query.getId()).build());
-        } catch (TelegramApiException e) {
-            log.error("Ошибка подтверждения callback {}", query.getId(), e);
-        }
-
-        String data = query.getData();
-        if (data == null || !data.startsWith("item:")) {
+    private void handleTargetPriceInput(Long chatId, Long itemId, String text) {
+        BigDecimal price = parsePrice(text);
+        if (price == null) {
+            telegramSender.sendText(chatId, "Некорректная сумма. Введите положительное число");
             return;
         }
 
-        long itemId;
-        try {
-            itemId = Long.parseLong(data.substring("item:".length()));
-        } catch (NumberFormatException e) {
-            return;
-        }
-
-        Long chatId = query.getMessage().getChatId();
-        wishlistItemService.findByIdAndChatId(itemId, chatId).ifPresentOrElse(
-                item -> sendText(chatId, messageFormatter.formatItemDetails(item)),
-                () -> sendText(chatId, "Товар не найден.")
+        chatStateStore.clear(chatId);
+        wishlistItemService.updateTargetPrice(itemId, price).ifPresentOrElse(
+                item -> telegramSender.sendMessage(
+                        chatId, messageFormatter.formatUpdateTargetPrice(item),
+                        keyboardBuilder.buildItemActions(item, true)
+                ),
+                () -> telegramSender.sendText(chatId, "Товар не найден.")
         );
     }
 
-    private void sendText(Long chatId, String text) {
-        SendMessage message = SendMessage.builder()
-                .chatId(chatId)
-                .text(text)
-                .build();
+    private BigDecimal parsePrice(String raw) {
         try {
-            telegramClient.execute(message);
-        } catch (TelegramApiException e) {
-            log.error("Не удалось отправить сообщение в чат {}", chatId, e);
+            BigDecimal price = new BigDecimal(raw.replace(',', '.').replaceAll("\\s+", ""));
+            if (price.compareTo(BigDecimal.ZERO) <= 0 || price.compareTo(MAX_PRICE) >= 0) {
+                return null;
+            }
+            return price;
+        } catch (NumberFormatException e) {
+            return null;
         }
+    }
+
+    @FunctionalInterface
+    private interface CommandHandler {
+        void handle(Long chatId, String username);
     }
 }

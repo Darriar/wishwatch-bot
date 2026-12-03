@@ -61,6 +61,10 @@ public class WishlistItem {
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Setter
+    @Column(nullable = false)
+    private boolean notifyOnAnyDrop = false;
+
     public WishlistItem(User user, String url) {
         this.user = user;
         this.url = url;

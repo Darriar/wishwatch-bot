@@ -10,27 +10,16 @@ import java.util.List;
 @Component
 public class WishlistMessageFormatter {
 
-    public String formatWishlist(List<WishlistItem> items) {
-        if (items.isEmpty()) {
-            return "Список желаний пока пуст.";
-        }
-
-        StringBuilder text = new StringBuilder("Ваш вишлист:\n\n");
-        for (int i = 0; i < items.size(); i++) {
-            WishlistItem item = items.get(i);
-            text.append(i + 1).append(". ")
-                    .append(resolveTitle(item))
-                    .append(" — ")
-                    .append(formatPrice(item.getCurrentPrice(), item.getCurrency()))
-                    .append("\n")
-                    .append(item.getUrl())
-                    .append("\n\n");
-        }
-        return text.toString().trim();
+    public String formatNewItemSaved(WishlistItem item) {
+        return "Товар сохранён в вишлист.\n\n" + formatItemDetails(item);
     }
 
     public String formatExistingItem(WishlistItem item) {
         return "Этот товар уже есть в вишлисте:\n\n" + formatItemDetails(item);
+    }
+
+    public String formatUpdateTargetPrice(WishlistItem item) {
+        return "Желаемая цена сохранена.\n\n" + formatItemDetails(item);
     }
 
     public String formatItemDetails(WishlistItem item) {
@@ -45,6 +34,9 @@ public class WishlistMessageFormatter {
         }
 
         text.append("Статус: ").append(formatStatus(item.getStatus())).append("\n")
+                .append("Любое снижение цены: ")
+                .append(item.isNotifyOnAnyDrop() ? "уведомлять" : "не уведомлять")
+                .append("\n")
                 .append("Ссылка: ").append(item.getUrl());
 
         return text.toString();
